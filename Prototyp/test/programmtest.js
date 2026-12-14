@@ -11,10 +11,15 @@ try{await bis(()=>P.info,'Start');
 const fs=window.__PHASE;
 if(fs===1){
  await titel('Schön, dass du da bist.');kl('#start [data-a=sNeu]');await titel('Wie heißt du?');await los();ok('Name fehlt wird gemeldet',q('#sm').textContent.includes('Namen'));
- ein('#sn','Jörg Prüfer');kl('#start [data-k=DGKP]');await los();await titel('Wähle ein Passwort');ein('#p1','kurz');ein('#p2','kurz');await los();ok('Kurzes Passwort wird abgelehnt',q('#sm').textContent.includes('8'));
+ ein('#sn','Jörg Prüfer');kl('#start [data-k=DGKP]');
+ // Konto: nachgestellter Dienst
+ const ruf=[],fetchAlt=window.fetch;let netz=false;window.fetch=async(u,o)=>{if(!u.startsWith('https://dienst.test'))return fetchAlt(u,o);if(!netz)throw TypeError('offline');const d=JSON.parse(o.body);ruf.push([u.slice(19),d]);const a=(s,x)=>new Response(JSON.stringify(x),{status:s});return u.endsWith('/code')?a(200,{vorgang:'v1'}):d.code==='7K2M9X0D'&&d.vorgang==='v1'?a(200,{ok:true}):a(400,{fehler:'CODE'})};ANMELDUNG='https://dienst.test';
+ await los();await titel('Dein Kasack-Konto');ok('Neuerungen sind nicht vorausgewählt',!q('#kn').checked);ein('#km','jana');await los();ok('Falsche Adresse wird gemeldet',/Adresse/.test(q('#sm').textContent));ein('#km','jana@example.com');await los();await bis(()=>/Internet/.test(q('#sm').textContent),'Meldung ohne Netz');netz=true;await los();await titel('Schau in deine Mails');
+ ein('#kc','falsch00');await los();await bis(()=>/Code passt nicht/.test(q('#sm').textContent),'falscher Code');ein('#kc','7k2m-9xod');await los();await titel('Wähle ein Passwort');
+ ok('Nur Adresse, Beruf und Wahl werden übertragen',JSON.stringify(ruf.at(-1))===JSON.stringify(['/bestaetigen',{mail:'jana@example.com',code:'7K2M9X0D',vorgang:'v1',beruf:'DGKP',neuerungen:false}]),JSON.stringify(ruf.at(-1)));window.fetch=fetchAlt;ein('#p1','kurz');ein('#p2','kurz');await los();ok('Kurzes Passwort wird abgelehnt',q('#sm').textContent.includes('8'));
  ein('#p1','Drei grüne Äpfel');ein('#p2','Drei grüne Äpfel');await los();await titel('Womit möchtest du beginnen?');kl('#start [data-k=ueben]');await los();
  await titel('Dein Notfallschlüssel');const ns=q('.ns').textContent;ok('Notfallschlüssel 160 Bit',/^([0-9A-HJKMNP-TV-Z]{4}-){7}[0-9A-HJKMNP-TV-Z]{4}$/.test(ns),ns);ein('#nk','????');await los();ok('Falsche Kontrolle hält auf',q('#sm').textContent!==''&&document.body.classList.contains('kzu'));
- ein('#nk',ns.slice(-4).toLowerCase());await los();await drin();ok('Programm sichtbar',sicht(q('main h1'))&&sicht(q('nav button')));ok('Begrüßung mit Namen',q('main h1').innerText==='Hallo Jörg',q('main h1').innerText);ok('Beispielpersonen da',db.c.length===3);
+ ein('#nk',ns.slice(-4).toLowerCase());await los();await drin();ok('Programm sichtbar',sicht(q('main h1'))&&sicht(q('nav button')));ok('Begrüßung mit Namen',q('main h1').innerText==='Hallo Jörg',q('main h1').innerText);ok('Beispielpersonen da',db.c.length===3);ok('Konto vermerkt',db.konto?.mail==='jana@example.com');
  ok('Keine vorgetäuschte Spracheingabe',!/sprich/.test(G.txt(db.c[0],{v:{}})));ok('Testdaten-Knopf fehlt',!S.ich().includes('neustart'));
  // Neue Person, Zeit, Rechnungsangaben
  A.neu();ein('[data-m="f.name"]','Üwe Ångström');A.aufW();await bis(()=>db.c.length===4,'Akte angelegt');A.geh({s:'heute'});kl(`main [data-a=zeit][data-c="${db.c[3].id}"]`);ein('#zt','07:15');kl('dialog .b:not(.s)');ok('Zeit gesetzt und sortiert',db.termine[0][1]==='07:15');

@@ -1,6 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 //! Kasack: Fenster und Befehle. Die Oberfläche liegt in `ui/`, die Dateiablage in `datei.rs`.
-//! Das Programm öffnet keine Verbindung ins Internet.
+//! Der Kern öffnet keine Verbindung ins Internet. Die Oberfläche tut es nur beim Anlegen des Kontos.
 mod datei;
 use base64::{prelude::BASE64_STANDARD, Engine};
 use datei::{Datei, Fehler};
