@@ -1,0 +1,14 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{db}/documents {
+    match /konten/{uid} {
+      allow read, delete: if false;
+      allow create, update: if request.auth != null && request.auth.uid == uid && request.auth.token.email_verified == true
+        && request.resource.data.keys().hasOnly(['beruf', 'neuerungen', 'fassung'])
+        && request.resource.data.keys().hasAll(['beruf', 'neuerungen', 'fassung'])
+        && request.resource.data.beruf in ['DGKP', 'Pflegefachperson', 'Pflegefachassistenz', 'Pflegeassistenz', 'Heimhilfe']
+        && request.resource.data.neuerungen is bool
+        && request.resource.data.fassung is string && request.resource.data.fassung.size() < 20;
+    }
+  }
+}

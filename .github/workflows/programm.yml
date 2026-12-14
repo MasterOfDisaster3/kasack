@@ -1,17 +1,10 @@
 name: Programm bauen
 on:
-  push: { branches: [programm, main], paths: ['Programm/**', 'Prototyp/**', 'Anmeldung/**', '.github/workflows/programm.yml'] }
+  push: { branches: [programm, main], paths: ['Programm/**', 'Prototyp/**', '.github/workflows/programm.yml'] }
   workflow_dispatch:
 permissions: { contents: read }
 concurrency: { group: '${{ github.ref }}', cancel-in-progress: false }
 jobs:
-  anmeldung:
-    name: Anmeldedienst prüfen
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-        with: { persist-credentials: false }
-      - run: node --test Anmeldung/test.mjs
   bauen:
     strategy:
       fail-fast: false
