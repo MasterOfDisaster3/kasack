@@ -1,0 +1,5 @@
+Programm/target/
+Programm/gen/
+Programm/ui/
+.DS_Store
+__pycache__/

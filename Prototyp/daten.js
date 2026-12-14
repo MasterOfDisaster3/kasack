@@ -4,7 +4,8 @@ const p2=n=>String(n).padStart(2,'0');
 const iso=d=>d.getFullYear()+'-'+p2(d.getMonth()+1)+'-'+p2(d.getDate())+'T'+p2(d.getHours())+':'+p2(d.getMinutes());
 const tag=(n,h=8,m=0)=>{const d=new Date();d.setDate(d.getDate()+n);d.setHours(h,m,0,0);return iso(d)};
 let idn=Date.now();const id=()=>(++idn).toString(36);
-const LEUTE=[{n:'Sanja Test',k:'ST',r:'DGKP',o:'Testpflege, 000 999 99'},{n:'Ali Probe',k:'AP',r:'Pflegeassistenz',o:'Testpflege, 000 999 99'}];
+const PROG=!!window.__TAURI__; // true im installierten Programm, false im Browser
+let LEUTE=[{n:'Sanja Test',k:'ST',r:'DGKP',o:'Testpflege, 000 999 99'},{n:'Ali Probe',k:'AP',r:'Pflegeassistenz',o:'Testpflege, 000 999 99'}];
 function leer(){return{id:id(),name:'',geb:'',adr:'',tel:'',mail:'',pg:'',vers:'',arzt:'',vertr:'',notfall:'',allergie:'',geschl:'',sv:'',keime:'',kost:'',hilfsmittel:'',zugang:'',sturz:'',med:[],anam:{},dx:[],rx:[],wounds:[],docs:[],visits:[],log:[],fertig:{}}}
 function dxVon(k,u,z,g,frist,ms,r=[]){const v=VORLAGEN.find(x=>x.k===k);return{id:id(),t:v.t,f:v.f,i:v.i,ty:v.ty,dom:v.dom,code:'',u,z,r,g,seit:tag(-40).slice(0,10),pruef:tag(frist).slice(0,10),aktiv:true,evals:[],ms:ms.map(([i,h,d])=>({id:id(),t:v.m[i][0],h:h||v.m[i][3],an:!!v.m[i][4],d:d||'',von:tag(-40).slice(0,10),aktiv:true}))}}
 function start(){

@@ -1,0 +1,15 @@
+/* Nur im installierten Programm: Startseite, Sperre, Speicherstand, Anhänge */
+#start{display:none;min-height:100vh;padding:48px 20px;place-content:center}body.kzu #start{display:grid}body.kzu .app,body.kzu .hin,body.kzu #toast{display:none}
+#start>div{width:min(560px,calc(100vw - 40px))}#start .marke{justify-content:center;font-size:30px;padding:0 0 26px}#start .marke .logo{width:40px;height:40px}#start h1{font-size:29px}
+#start form>.b.gross{margin-top:8px}#start .neb{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;margin-top:18px}
+.mel{background:var(--rb);color:var(--r);border-radius:14px;padding:13px 16px;margin:0 0 16px}.mel:empty{display:none}
+.pw{position:relative;display:block}.pw input{padding-right:104px}.pw button{position:absolute;right:6px;top:6px;min-height:42px;border:0;background:none;color:var(--a);font-weight:600;border-radius:10px;padding:0 12px}
+.ns{font:600 23px/1.7 ui-monospace,SFMono-Regular,Consolas,monospace;letter-spacing:.04em;text-align:center;background:var(--bg);border-radius:14px;padding:14px;user-select:text;-webkit-user-select:text}
+.pfad{overflow-wrap:anywhere;font-size:15.5px;color:var(--l)}
+.hin{display:flex;gap:6px 18px;justify-content:center;align-items:center;flex-wrap:wrap}.hin button{border:0;background:none;color:var(--a);font-weight:600;min-height:30px;padding:2px 8px;border-radius:8px}
+.app{min-height:calc(100vh - 46px)}nav{height:calc(100vh - 50px)}
+#sp{position:sticky;top:0;z-index:8;background:var(--r);color:#fff;padding:12px 20px;display:flex;gap:10px 16px;flex-wrap:wrap;align-items:center;justify-content:center}#sp[hidden]{display:none}#sp .b{background:#fff;color:var(--r);min-height:42px;padding:6px 16px}
+button.zeit{border:0;background:none;color:inherit;font-weight:700;min-height:44px;border-radius:10px;padding:4px 6px;margin-left:-6px;text-decoration:underline;text-decoration-color:var(--rand);text-underline-offset:5px;text-decoration-thickness:1px}
+#schau{position:fixed;inset:0;z-index:10;background:var(--bg);display:grid;grid-template-rows:auto 1fr}#schau[hidden]{display:none}#schau .kopf{padding:12px 20px;background:var(--k);box-shadow:var(--s1)}#schau iframe{border:0;width:100%;height:100%}#schau .bi{overflow:auto;padding:20px;text-align:center}#schau img{max-width:100%}
+@media(hover:hover) and (pointer:fine){.hin button:hover,button.zeit:hover,.pw button:hover{background:var(--ah)}}
+@media print{#sp,#schau{display:none!important}body.kzu #start{display:block;padding:0}}

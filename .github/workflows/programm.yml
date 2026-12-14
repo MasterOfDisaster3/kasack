@@ -1,0 +1,62 @@
+name: Programm bauen
+on:
+  push: { branches: [programm, main], paths: ['Programm/**', 'Prototyp/**', '.github/workflows/programm.yml'] }
+  workflow_dispatch:
+permissions: { contents: read }
+jobs:
+  bauen:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, name: Windows, ziel: x86_64-pc-windows-msvc, pakete: nsis }
+          - { os: macos-latest, name: Mac, ziel: universal-apple-darwin, pakete: 'app,dmg' }
+    runs-on: ${{ matrix.os }}
+    name: ${{ matrix.name }}
+    defaults: { run: { shell: bash, working-directory: Programm } }
+    steps:
+      - uses: actions/checkout@v5
+        with: { persist-credentials: false }
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - if: runner.os == 'macOS'
+        run: rustup target add x86_64-apple-darwin aarch64-apple-darwin
+      - run: cargo install tauri-cli --version 2.13.1 --locked
+      - run: python ../Prototyp/bauen.py || python3 ../Prototyp/bauen.py
+      - name: Dateiablage prüfen
+        run: cargo test --locked
+      - name: Echtes Programm prüfen (einrichten, abwürgen, wieder öffnen, Schaden)
+        env: { PYTHONUTF8: '1' }
+        run: |
+          cargo build --locked --features pruefung,tauri/custom-protocol
+          P=target/debug/kasack; [ -f $P.exe ] && P=$P.exe
+          python ../Prototyp/test/programmtest.py $P || python3 ../Prototyp/test/programmtest.py $P
+      - name: Fertiges Programm bauen
+        run: cargo tauri build --target ${{ matrix.ziel }} --bundles ${{ matrix.pakete }} -- --locked
+      - name: Windows, installieren, starten, Bild machen, entfernen
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $s = Get-ChildItem target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe | Select-Object -First 1
+          Start-Process $s.FullName -ArgumentList '/S' -Wait
+          $k = "$env:LOCALAPPDATA\Kasack\kasack.exe"
+          if (!(Test-Path $k)) { throw "Nicht installiert: $k" }
+          $p = Start-Process $k -PassThru; Start-Sleep 12; $p.Refresh()
+          if ($p.HasExited) { throw 'Programm startet nicht' }
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $r = [Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $b = New-Object Drawing.Bitmap $r.Width, $r.Height
+          [Drawing.Graphics]::FromImage($b).CopyFromScreen(0, 0, 0, 0, $b.Size)
+          $b.Save("$PWD/windows-start.png")
+          if (!$p.CloseMainWindow()) { throw 'Kein Fenster' }
+          if (!$p.WaitForExit(20000)) { throw 'Schliesst nicht' }
+          Start-Process "$env:LOCALAPPDATA\Kasack\uninstall.exe" -ArgumentList '/S' -Wait; Start-Sleep 4
+          if (Test-Path $k) { throw 'Nicht entfernt' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Kasack-${{ matrix.name }}
+          path: |
+            Programm/target/*/release/bundle/nsis/*.exe
+            Programm/target/*/release/bundle/dmg/*.dmg
+            Programm/windows-start.png
+          if-no-files-found: error
+          retention-days: 14

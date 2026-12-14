@@ -1,0 +1,1 @@
+{ "identifier": "haupt", "description": "Das Programmfenster darf nur die eigenen Befehle des Kerns aufrufen und auf Ereignisse hören.", "windows": ["main"], "permissions": ["core:event:default"] }
