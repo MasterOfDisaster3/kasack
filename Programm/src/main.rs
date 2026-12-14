@@ -63,7 +63,10 @@ fn oeffnen(app: AppHandle, s: State<Stand>, pfad: String, geheim: String, notfal
     let mut g = s.offen.lock().map_err(|_| "SONST Sperre")?;
     if g.is_some() { return Err("SCHONOFFEN".into()); }
     let p = PathBuf::from(&pfad);
-    let (d, saetze) = Datei::oeffnen(&p, &geheim, notfall).map_err(f)?;
+    let (d, saetze) = match Datei::oeffnen(&p, &geheim, notfall) {
+        Err(Fehler::Schreibschutz) => { let vom = datei::nur_ansehen(&p, &geheim, notfall).map_err(f)?; return Ok(Inhalt { saetze: vec![], sicherung: Some(vom), pfad, warnung: None }); }
+        x => x.map_err(f)?,
+    };
     let sicherung = d.sicherung_vom();
     if sicherung.is_some() { return Ok(Inhalt { saetze: vec![], sicherung, pfad, warnung: None }); } // Sicherungen bleiben zu, erst eine Arbeitskopie
     let warnung = datei::tagessicherung(&d, &tag, false).err().map(f); // der Stand vor der heutigen Arbeit
@@ -79,22 +82,24 @@ fn speichern(s: State<Stand>, setzen: Saetze, weg: Vec<String>) -> Erg<()> { mit
 fn lesen(s: State<Stand>, k: String) -> Erg<String> { mit(&s, |d| d.lesen(&k)) }
 #[tauri::command(async)]
 fn passwort_stimmt(s: State<Stand>, passwort: String) -> Erg<()> { mit(&s, |d| d.stimmt(&passwort)) }
+/// Neues Passwort (oder das bisherige) und immer ein neuer Notfallschlüssel
 #[tauri::command(async)]
-fn passwort_neu(s: State<Stand>, passwort: String) -> Erg<()> { mit(&s, |d| d.neues_passwort(&passwort)) }
+fn neu_verschluesseln(s: State<Stand>, passwort: String) -> Erg<String> { mit(&s, |d| d.neu_verschluesseln(&passwort)) }
+#[derive(Serialize)]
+struct Kopie { pfad: String, eintraege: usize, selber_datentraeger: bool }
 #[tauri::command(async)]
-fn schluessel_neu(s: State<Stand>) -> Erg<String> { mit(&s, |d| d.neuer_schluessel()) }
-#[tauri::command(async)]
-fn sicherung(app: AppHandle, w: WebviewWindow, s: State<Stand>, tag: String) -> Erg<Option<(String, usize)>> {
-    let Some(z) = fragen(&app, &w, "speichern", &format!("Kasack Sicherung {tag}.kasack"), "kasack") else { return Ok(None) };
-    let n = mit(&s, |d| d.sichern(&z, &tag))?;
-    Ok(Some((text(&z), n)))
+fn sicherung(app: AppHandle, w: WebviewWindow, s: State<Stand>, tag: String) -> Erg<Option<Kopie>> {
+    let kurz = mit(&s, |d| Ok(d.kurz()))?;
+    let Some(z) = fragen(&app, &w, "speichern", &format!("Kasack {kurz} Sicherung {tag}.kasack"), "kasack") else { return Ok(None) };
+    let (n, selber) = mit(&s, |d| Ok((d.sichern(&z, &tag)?, datei::selber_datentraeger(&z, &d.pfad))))?;
+    Ok(Some(Kopie { pfad: text(&z), eintraege: n, selber_datentraeger: selber }))
 }
 #[tauri::command(async)]
-fn umziehen(app: AppHandle, w: WebviewWindow, s: State<Stand>, saetze: Saetze, anhaenge: Vec<String>) -> Erg<Option<(String, usize)>> {
+fn umziehen(app: AppHandle, w: WebviewWindow, s: State<Stand>, saetze: Saetze, anhaenge: Vec<String>) -> Erg<Option<(String, Vec<String>)>> {
     let Some(z) = fragen(&app, &w, "neu", "Kasack neu.kasack", "kasack") else { return Ok(None) };
-    let n = mit(&s, |d| d.umziehen(&z, saetze, &anhaenge))?;
+    let fehlen = mit(&s, |d| d.umziehen(&z, saetze, &anhaenge))?;
     merken(&app, &z);
-    Ok(Some((text(&z), n)))
+    Ok(Some((text(&z), fehlen)))
 }
 #[tauri::command]
 fn ordner_zeigen(s: State<Stand>) -> Erg<()> {
@@ -199,7 +204,7 @@ fn main() {
     let b = b.plugin(tauri_plugin_single_instance::init(|app, _, _| if let Some(w) = app.get_webview_window("main") { let _ = w.unminimize(); let _ = w.set_focus(); }));
     b.plugin(tauri_plugin_dialog::init())
         .manage(Stand::default())
-        .invoke_handler(tauri::generate_handler![info, ort_waehlen, anlegen, oeffnen, zurueckholen, speichern, lesen, passwort_stimmt, passwort_neu, schluessel_neu, sicherung, umziehen, ordner_zeigen, mail, herausgeben, drucken, zumachen, zu_gesehen, pruef_aus])
+        .invoke_handler(tauri::generate_handler![info, ort_waehlen, anlegen, oeffnen, zurueckholen, speichern, lesen, passwort_stimmt, neu_verschluesseln, sicherung, umziehen, ordner_zeigen, mail, herausgeben, drucken, zumachen, zu_gesehen, pruef_aus])
         .setup(|app| {
             if let Some(p) = std::env::args_os().nth(1).map(PathBuf::from).filter(|p| p.is_file()) { if let Ok(mut m) = app.state::<Stand>().mitgegeben.lock() { *m = Some(p); } }
             #[allow(unused_mut)]

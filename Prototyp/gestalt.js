@@ -72,7 +72,7 @@ document.addEventListener('click',ev=>{const b=ev.target.closest?.('button,[type
 
 /* ---------- Ich: Person, Sprache, Schriftgröße ---------- */
 const GROSS=[['1','Normal'],['1.12','Größer'],['1.25','Sehr groß']],kurz=l=>l.n.split(' ').map(x=>x[0]).join('');
-S.ich=()=>`<h1>Einstellungen</h1><h2 class="ab">Wer arbeitet gerade?</h2>${LEUTE.map(l=>`<button class="k z reihe wahl" data-a="ich" data-k="${l.k}" aria-pressed="${l.k===db.ich}"><span class="ini">${kurz(l)}</span><span class="f"><b>${esc(l.n)}</b><br><span class="l kl">${l.r}</span></span></button>`).join('')}
+S.ich=()=>`<h1>Einstellungen</h1><h2 class="ab">Wer arbeitet gerade?</h2>${LEUTE.map(l=>`<button class="k z reihe wahl" data-a="ich" data-k="${l.k}" aria-pressed="${l.k===db.ich}"><span class="ini">${esc(kurz(l))}</span><span class="f"><b>${esc(l.n)}</b><br><span class="l kl">${l.r}</span></span></button>`).join('')}
 <h2 class="ab">Schriftgröße</h2><div class="ch">${GROSS.map(([k,t],i)=>`<button data-a="gross" data-k="${k}" aria-pressed="${(db.zoom||'1')===k}" style="font-size:${17+i*3}px">${t}</button>`).join('')}</div>
 <h2 class="ab">Hilfssprache unter dem deutschen Text</h2><div class="ch">${[['','Aus'],['en','English'],['hr','Bosanski, hrvatski, srpski']].map(([k,t])=>`<button data-a="sprache" data-k="${k}" aria-pressed="${db.hs===k}">${t}</button>`).join('')}</div>
 ${PROG?'':`<h2 class="ab">Leichtes Vibrieren beim Antippen</h2><div class="ch">${[['1','An'],['','Aus']].map(([k,t])=>`<button data-a="vib" data-k="${k}" aria-pressed="${(db.vib!==false)===!!k}">${t}</button>`).join('')}</div>`}

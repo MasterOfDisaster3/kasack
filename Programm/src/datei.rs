@@ -20,7 +20,7 @@ const KDF: (u32, u32, u32) = (65536, 3, 1); // 64 MiB, 3 Durchgänge
 const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
 #[derive(Debug, Clone, PartialEq)]
-pub enum Fehler { Passwort, KeineKasackDatei, Neuer, Besetzt, Beschaedigt(String), Schreibschutz, Platz, GibtEs, Fehlt, Sonst(String) }
+pub enum Fehler { Passwort, KeineKasackDatei, Neuer, Besetzt, Beschaedigt(String), Schreibschutz, Platz, GibtEs, Fehlt, Ersetzt, NurLesen, Sonst(String) }
 pub type Erg<T> = Result<T, Fehler>;
 
 impl Fehler {
@@ -28,7 +28,7 @@ impl Fehler {
         match self {
             Fehler::Passwort => "PASSWORT".into(), Fehler::KeineKasackDatei => "FREMD".into(), Fehler::Neuer => "NEUER".into(),
             Fehler::Besetzt => "BESETZT".into(), Fehler::Beschaedigt(t) => format!("BESCHAEDIGT {t}"), Fehler::Schreibschutz => "SCHREIBSCHUTZ".into(),
-            Fehler::Platz => "PLATZ".into(), Fehler::GibtEs => "GIBTES".into(), Fehler::Fehlt => "FEHLT".into(), Fehler::Sonst(t) => format!("SONST {t}"),
+            Fehler::Platz => "PLATZ".into(), Fehler::GibtEs => "GIBTES".into(), Fehler::Fehlt => "FEHLT".into(), Fehler::Ersetzt => "ERSETZT".into(), Fehler::NurLesen => "NURLESEN".into(), Fehler::Sonst(t) => format!("SONST {t}"),
         }
     }
 }
@@ -118,13 +118,13 @@ fn verbinden(pfad: &Path, neu: bool) -> Erg<Connection> {
     if neu { f |= OpenFlags::SQLITE_OPEN_CREATE; }
     let c = Connection::open_with_flags(pfad, f)?;
     c.busy_timeout(Duration::from_millis(300))?;
+    if c.is_readonly(rusqlite::MAIN_DB)? { return Err(Fehler::Schreibschutz); }
     hilfsdatei_weg(&c);
     c.pragma_update(None, "locking_mode", "EXCLUSIVE")?; // dieselbe Datei kann nur einmal offen sein
     c.query_row("PRAGMA journal_mode=DELETE", [], |_| Ok(()))?; // im Ruhezustand genau eine Datei
     c.pragma_update(None, "synchronous", "EXTRA")?;
     c.pragma_update(None, "fullfsync", "ON")?; // Mac: bis auf die Platte, nicht nur bis in den Zwischenspeicher
     c.pragma_update(None, "trusted_schema", "OFF")?;
-    if c.is_readonly(rusqlite::MAIN_DB)? { return Err(Fehler::Schreibschutz); }
     c.execute_batch("BEGIN EXCLUSIVE; COMMIT;")?;
     Ok(c)
 }
@@ -147,6 +147,18 @@ fn neben(pfad: &Path) -> PathBuf {
     let n = pfad.file_name().map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
     pfad.with_file_name(format!(".{n}.wird-geschrieben"))
 }
+/// Woran man dieselbe Datei am selben Ort wiedererkennt. Unter Windows hält SQLite die Datei fest, dort kann sie niemand austauschen.
+#[cfg(unix)]
+fn ausweis(p: &Path) -> Option<(u64, u64)> { use std::os::unix::fs::MetadataExt; fs::metadata(p).ok().map(|m| (m.dev(), m.ino())) }
+#[cfg(not(unix))]
+fn ausweis(p: &Path) -> Option<(u64, u64)> { p.is_file().then_some((0, 0)) }
+/// Liegen beide auf demselben Datenträger? Dann schützt die Kopie nicht vor einem kaputten Computer.
+pub fn selber_datentraeger(a: &Path, b: &Path) -> bool {
+    #[cfg(unix)] { matches!((ausweis(a), ausweis(b)), (Some(x), Some(y)) if x.0 == y.0) }
+    #[cfg(not(unix))] { let l = |p: &Path| p.canonicalize().ok().and_then(|p| p.components().next().map(|c| c.as_os_str().to_ascii_uppercase())); l(a).is_some() && l(a) == l(b) }
+}
+fn hex<const N: usize>() -> Erg<String> { Ok(zufall::<N>()?.iter().map(|b| format!("{b:02X}")).collect()) }
+fn kopf_text(k: &Kopf, n: &str) -> String { k.get(n).map(|x| String::from_utf8_lossy(x).to_string()).unwrap_or_default() }
 fn weg(p: &Path) { let _ = fs::remove_file(p); }
 
 /// Schreibt eine vollständige neue Datei erst daneben und benennt sie dann um. Vorhandenes bleibt unberührt.
@@ -172,18 +184,23 @@ fn schreiben_neu(pfad: &Path, kopf: &Kopf, dek: &Schluessel, saetze: &[(String, 
     erg
 }
 
-pub struct Datei { c: Connection, dek: Schluessel, kopf: Kopf, pub pfad: PathBuf }
+pub struct Datei { c: Connection, dek: Schluessel, kopf: Kopf, pub pfad: PathBuf, ausweis: Option<(u64, u64)>, stand: String, versucht: String }
 
 impl Datei {
     pub fn anlegen(pfad: &Path, passwort: &str, saetze: &[(String, String)]) -> Erg<(Datei, String)> {
         let dek: Schluessel = Zeroizing::new(zufall::<32>()?);
         let ns = neuer_notfallschluessel()?;
         let mut kopf = Kopf::new();
+        kopf.insert("id".into(), hex::<8>()?.into_bytes()); // gehört zu dieser Datei und ihren Sicherungen
+        kopf.insert("stand".into(), hex::<8>()?.into_bytes()); // neu bei jedem Speichern, damit eine ausgetauschte Datei auffällt
         verpacken(&mut kopf, "passwort", &pw_form(passwort), &dek)?;
         verpacken(&mut kopf, "notfall", &ns_form(&ns), &dek)?;
         schreiben_neu(pfad, &kopf, &dek, saetze)?;
-        Ok((Datei { c: verbinden(pfad, false)?, dek, kopf, pfad: pfad.into() }, ns))
+        Ok((Datei::neu(verbinden(pfad, false)?, dek, kopf, pfad), ns))
     }
+    fn neu(c: Connection, dek: Schluessel, kopf: Kopf, pfad: &Path) -> Datei { let stand = kopf_text(&kopf, "stand"); Datei { c, dek, pfad: pfad.into(), ausweis: ausweis(pfad), versucht: stand.clone(), stand, kopf } }
+    /// Kurzform der Kennung für Dateinamen von Sicherungen
+    pub fn kurz(&self) -> String { kopf_text(&self.kopf, "id").chars().take(4).collect() }
     /// Öffnet, entschlüsselt alles und schreibt dabei nichts. Anhänge (`a:`) werden nur geprüft, nicht mitgeliefert.
     pub fn oeffnen(pfad: &Path, geheim: &str, notfall: bool) -> Erg<(Datei, Vec<(String, String)>)> {
         if !pfad.is_file() { return Err(Fehler::Fehlt); }
@@ -191,18 +208,45 @@ impl Datei {
         let kopf = kopf_lesen(&c)?;
         let dek = if notfall { auspacken(&kopf, "notfall", &ns_form(geheim))? } else { auspacken(&kopf, "passwort", &pw_form(geheim))? };
         let saetze = alles(&c, &dek, false)?;
-        Ok((Datei { c, dek, kopf, pfad: pfad.into() }, saetze))
+        Ok((Datei::neu(c, dek, kopf, pfad), saetze))
     }
     pub fn sicherung_vom(&self) -> Option<String> { self.kopf.get("sicherung").map(|x| String::from_utf8_lossy(x).into()) }
 
+    /// „Gespeichert“ heißt: Es steht in der Datei, die an diesem Ort liegt. War der USB-Stick kurz weg, wird neu verbunden.
     pub fn speichern(&mut self, setzen: &[(String, String)], loeschen: &[String]) -> Erg<()> {
-        // Wurde die Datei inzwischen gelöscht, verschoben oder der Stick abgezogen, darf „gespeichert“ nie gemeldet werden.
-        if !self.pfad.is_file() { return Err(Fehler::Fehlt); }
+        match self.schreiben(setzen, loeschen) {
+            Err(Fehler::Platz) => Err(Fehler::Platz),
+            Err(_) => { self.neu_verbinden()?; self.schreiben(setzen, loeschen) }
+            Ok(()) => Ok(()),
+        }
+    }
+    fn am_platz(&self) -> Erg<()> { match ausweis(&self.pfad) { None => Err(Fehler::Fehlt), a if a == self.ausweis => Ok(()), _ => Err(Fehler::Ersetzt) } }
+    fn schreiben(&mut self, setzen: &[(String, String)], loeschen: &[String]) -> Erg<()> {
+        self.am_platz()?;
+        self.versucht = hex::<8>()?;
         let dek = &self.dek;
         let tx = self.c.transaction()?;
         for (k, w) in setzen { tx.execute("INSERT INTO daten VALUES(?1,?2) ON CONFLICT(k) DO UPDATE SET w=excluded.w", params![k, zu(dek, k, w.as_bytes())?])?; }
         for k in loeschen { tx.execute("DELETE FROM daten WHERE k=?1", params![k])?; }
+        if tx.execute("UPDATE kopf SET wert=?1 WHERE name='stand'", params![self.versucht.as_bytes()])? != 1 { return Err(Fehler::Ersetzt); }
         tx.commit()?;
+        self.stand = self.versucht.clone();
+        self.am_platz()
+    }
+    /// Verbindet neu, aber nur mit genau der Datei, an der zuletzt gearbeitet wurde. Eine ältere oder fremde Fassung wird nie weiterbeschrieben.
+    fn neu_verbinden(&mut self) -> Erg<()> {
+        if !self.pfad.is_file() { return Err(Fehler::Fehlt); }
+        let c = match verbinden(&self.pfad, false) {
+            Err(Fehler::Besetzt) => { self.c = Connection::open_in_memory()?; verbinden(&self.pfad, false)? } // die eigene alte Verbindung hielt sie fest
+            x => x?,
+        };
+        let k = kopf_lesen(&c).map_err(|_| Fehler::Ersetzt)?;
+        let s = kopf_text(&k, "stand");
+        if kopf_text(&k, "id") != kopf_text(&self.kopf, "id") || (s != self.stand && s != self.versucht) { return Err(Fehler::Ersetzt); }
+        alles(&c, &self.dek, false)?;
+        self.c = c;
+        self.stand = s;
+        self.ausweis = ausweis(&self.pfad);
         Ok(())
     }
     pub fn lesen(&self, k: &str) -> Erg<String> {
@@ -212,19 +256,44 @@ impl Datei {
     }
     pub fn stimmt(&self, passwort: &str) -> Erg<()> { auspacken(&self.kopf, "passwort", &pw_form(passwort)).map(|_| ()) }
 
-    fn kopf_setzen(&mut self, neu: Kopf) -> Erg<()> {
-        let tx = self.c.transaction()?;
-        for (n, w) in &neu { tx.execute("INSERT INTO kopf VALUES(?1,?2) ON CONFLICT(name) DO UPDATE SET wert=excluded.wert", params![n, w])?; }
-        tx.commit()?;
-        self.kopf = neu;
-        Ok(())
+    /// Neues Passwort, neuer Notfallschlüssel und neuer Datenschlüssel: Die ganze Datei wird neu verschlüsselt.
+    /// So öffnen ein altes Passwort oder ein alter Schlüssel auch mit Hilfe alter Sicherungen nichts Neues mehr.
+    pub fn neu_verschluesseln(&mut self, passwort: &str) -> Erg<String> {
+        self.am_platz()?;
+        let alle = alles_roh(&self.c, &self.dek)?;
+        let dek: Schluessel = Zeroizing::new(zufall::<32>()?);
+        let ns = neuer_notfallschluessel()?;
+        let mut kopf = self.kopf.clone();
+        kopf.insert("stand".into(), hex::<8>()?.into_bytes());
+        verpacken(&mut kopf, "passwort", &pw_form(passwort), &dek)?;
+        verpacken(&mut kopf, "notfall", &ns_form(&ns), &dek)?;
+        let n = self.pfad.file_name().map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
+        let t = self.pfad.with_file_name(format!(".{n}.neu-verschluesselt"));
+        weg(&t);
+        let erg = (|| -> Erg<()> {
+            schreiben_neu(&t, &kopf, &dek, &alle)?;
+            let c = verbinden(&t, false)?;
+            if alles(&c, &dek, true)?.len() != alle.len() { return Err(Fehler::Beschaedigt("Neu verschlüsseln".into())); }
+            c.close().map_err(|(_, e)| Fehler::from(e))?;
+            hilfsdatei_weg(&self.c);
+            self.c = Connection::open_in_memory()?; // loslassen, damit Windows das Ersetzen erlaubt
+            fs::rename(&t, &self.pfad)?;
+            let _ = platte(&self.pfad); // ab hier gilt die neue Datei
+            Ok(())
+        })();
+        if let Err(e) = erg { weg(&t); self.neu_verbinden()?; return Err(e); }
+        self.dek = dek;
+        self.stand = kopf_text(&kopf, "stand");
+        self.versucht = self.stand.clone();
+        self.kopf = kopf;
+        self.c = verbinden(&self.pfad, false)?;
+        self.ausweis = ausweis(&self.pfad);
+        Ok(ns)
     }
-    pub fn neues_passwort(&mut self, neu: &str) -> Erg<()> { let mut k = self.kopf.clone(); verpacken(&mut k, "passwort", &pw_form(neu), &self.dek)?; self.kopf_setzen(k) }
-    pub fn neuer_schluessel(&mut self) -> Erg<String> { let ns = neuer_notfallschluessel()?; let mut k = self.kopf.clone(); verpacken(&mut k, "notfall", &ns_form(&ns), &self.dek)?; self.kopf_setzen(k)?; Ok(ns) }
 
     /// Vollständige Sicherung. Sie wird wieder geöffnet und jeder Eintrag entschlüsselt, erst dann ersetzt sie eine ältere.
     pub fn sichern(&self, ziel: &Path, datum: &str) -> Erg<usize> {
-        if gleich(ziel, &self.pfad) { return Err(Fehler::GibtEs); }
+        if gleich(ziel, &self.pfad) || (ziel.exists() && !self.eigene_sicherung(ziel)) { return Err(Fehler::GibtEs); }
         if let Some(o) = ziel.parent() { fs::create_dir_all(o)?; }
         let t = neben(ziel);
         weg(&t);
@@ -244,22 +313,51 @@ impl Datei {
         if erg.is_err() { weg(&t); }
         erg
     }
+    /// Nur eine ältere Sicherung genau dieser Datei darf ersetzt werden, nie eine Arbeitsdatei oder etwas Fremdes.
+    fn eigene_sicherung(&self, p: &Path) -> bool {
+        let Ok(c) = Connection::open_with_flags(p, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX) else { return false };
+        kopf_lesen(&c).is_ok_and(|k| k.contains_key("sicherung") && kopf_text(&k, "id") == kopf_text(&self.kopf, "id"))
+    }
     /// Notausgang, wenn der alte Ort nicht mehr beschreibbar ist: alles aus dem Arbeitsspeicher an einen neuen Ort.
-    /// Liefert die Zahl der Anhänge, die sich am alten Ort nicht mehr lesen ließen.
-    pub fn umziehen(&mut self, ziel: &Path, mut saetze: Vec<(String, String)>, anhaenge: &[String]) -> Erg<usize> {
-        let mut verloren = 0;
-        for k in anhaenge { if saetze.iter().any(|x| &x.0 == k) { continue; } match self.lesen(k) { Ok(w) => saetze.push((k.clone(), w)), Err(_) => verloren += 1 } }
+    /// Liefert die Kennungen der Anhänge, die sich am alten Ort nicht mehr lesen ließen.
+    pub fn umziehen(&mut self, ziel: &Path, mut saetze: Vec<(String, String)>, anhaenge: &[String]) -> Erg<Vec<String>> {
+        let mut verloren = vec![];
+        let mut versucht = false;
+        for k in anhaenge {
+            if saetze.iter().any(|x| &x.0 == k) { continue; }
+            let mut w = self.lesen(k);
+            if w.is_err() && !versucht { versucht = true; if self.neu_verbinden().is_ok() { w = self.lesen(k); } }
+            match w { Ok(w) => saetze.push((k.clone(), w)), Err(_) => verloren.push(k.clone()) }
+        }
         let mut kopf = self.kopf.clone();
         kopf.remove("sicherung");
+        kopf.insert("id".into(), hex::<8>()?.into_bytes());
+        kopf.insert("stand".into(), hex::<8>()?.into_bytes());
         schreiben_neu(ziel, &kopf, &self.dek, &saetze)?;
         self.c = verbinden(ziel, false)?;
+        self.stand = kopf_text(&kopf, "stand");
+        self.versucht = self.stand.clone();
         self.kopf = kopf;
         self.pfad = ziel.into();
+        self.ausweis = ausweis(ziel);
         Ok(verloren)
     }
 }
 impl Drop for Datei { fn drop(&mut self) { hilfsdatei_weg(&self.c); } }
 fn gleich(a: &Path, b: &Path) -> bool { a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(x), Ok(y)) if x == y) }
+
+fn alles_roh(c: &Connection, dek: &Schluessel) -> Erg<Vec<(String, String)>> {
+    let mut s = c.prepare("SELECT k, w FROM daten")?;
+    let l = s.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?)))?.collect::<Result<Vec<_>, _>>()?;
+    l.into_iter().map(|(k, w)| { let d = auf(dek, &k, &w).and_then(|d| String::from_utf8(d.to_vec()).ok()).ok_or_else(|| Fehler::Beschaedigt(k.clone()))?; Ok((k, d)) }).collect()
+}
+/// Schreibgeschützter Datenträger: prüft nur das Passwort und sagt, ob es eine Sicherung ist.
+pub fn nur_ansehen(pfad: &Path, geheim: &str, notfall: bool) -> Erg<String> {
+    let c = Connection::open_with_flags(pfad, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+    let k = kopf_lesen(&c)?;
+    if notfall { auspacken(&k, "notfall", &ns_form(geheim))?; } else { auspacken(&k, "passwort", &pw_form(geheim))?; }
+    if k.contains_key("sicherung") { Ok(kopf_text(&k, "sicherung")) } else { Err(Fehler::NurLesen) }
+}
 
 /// Entschlüsselt jeden Eintrag. Ein einziger unlesbarer Eintrag ist ein Fehler, nie eine stille Lücke.
 fn alles(c: &Connection, dek: &Schluessel, mit_anhang: bool) -> Erg<Vec<(String, String)>> {
@@ -287,9 +385,11 @@ pub fn zurueckholen(sicherung: &Path, ziel: &Path) -> Erg<()> {
     let erg = (|| -> Erg<()> {
         fs::copy(sicherung, &t)?;
         #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; fs::set_permissions(&t, fs::Permissions::from_mode(0o600))?; }
+        #[cfg(not(unix))] { let mut r = fs::metadata(&t)?.permissions(); #[allow(clippy::permissions_set_readonly_false)] r.set_readonly(false); fs::set_permissions(&t, r)?; }
         let c = verbinden(&t, false)?;
         kopf_lesen(&c)?;
         c.execute("DELETE FROM kopf WHERE name='sicherung'", [])?;
+        c.execute("UPDATE kopf SET wert=?1 WHERE name='id'", params![hex::<8>()?.into_bytes()])?; // eigene Kennung, damit sie keine neueren Sicherungen verdrängt
         c.close().map_err(|(_, e)| Fehler::from(e))?;
         platte(&t)?;
         if ziel.exists() { return Err(Fehler::GibtEs); }
@@ -304,7 +404,7 @@ pub fn zurueckholen(sicherung: &Path, ziel: &Path) -> Erg<()> {
 pub fn tagessicherung(d: &Datei, tag: &str, ersetzen: bool) -> Erg<()> {
     let stamm = d.pfad.file_stem().map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
     let o = d.pfad.with_file_name("Sicherungen");
-    let vor = format!("{stamm} Sicherung ");
+    let vor = format!("{stamm} {} Sicherung ", d.kurz());
     let ziel = o.join(format!("{vor}{tag}.kasack"));
     if !ersetzen && ziel.exists() { return Ok(()); }
     d.sichern(&ziel, tag)?;
@@ -410,9 +510,17 @@ mod pruefungen {
         let (_t, p) = ort();
         let (mut d, alt_ns) = Datei::anlegen(&p, "alt", &s(&[("m", "1")])).unwrap();
         assert_eq!(d.stimmt("neu"), Err(Fehler::Passwort));
-        d.neues_passwort("neu").unwrap();
-        let ns = d.neuer_schluessel().unwrap();
+        let s1 = p.with_file_name("S1.kasack");
+        d.speichern(&s(&[("a:1", "Anhang")]), &[]).unwrap();
+        d.sichern(&s1, "2026-12-14").unwrap();
+        let alter_dek = d.dek.clone();
+        let ns = d.neu_verschluesseln("neu").unwrap();
         assert!(d.stimmt("neu").is_ok());
+        assert_ne!(*alter_dek, *d.dek, "neuer Datenschlüssel");
+        assert_eq!(d.lesen("a:1").unwrap(), "Anhang");
+        d.speichern(&s(&[("m", "2")]), &[]).unwrap();
+        d.sichern(&s1, "2026-12-15").unwrap();
+        assert!(auf(&alter_dek, "m", &d.c.query_row("SELECT w FROM daten WHERE k='m'", [], |r| r.get::<_, Vec<u8>>(0)).unwrap()).is_none(), "alter Schlüssel öffnet nichts Neues");
         drop(d);
         assert_eq!(Datei::oeffnen(&p, "alt", false).err(), Some(Fehler::Passwort));
         assert_eq!(Datei::oeffnen(&p, &alt_ns, true).err(), Some(Fehler::Passwort));
@@ -434,12 +542,13 @@ mod pruefungen {
         let (d, _) = Datei::anlegen(&p, "x", &s(&[("m", "1")])).unwrap();
         let o = p.with_file_name("Sicherungen");
         fs::create_dir_all(&o).unwrap();
-        for m in 8..=11 { for t in 1..=28 { fs::write(o.join(format!("Kasack Sicherung 2026-{m:02}-{t:02}.kasack")), b"").unwrap(); } }
+        let i = d.kurz();
+        for m in 8..=11 { for t in 1..=28 { fs::write(o.join(format!("Kasack {i} Sicherung 2026-{m:02}-{t:02}.kasack")), b"").unwrap(); } }
         fs::write(o.join("Kasack Sicherung wichtig.kasack"), b"").unwrap();
         fs::write(o.join("Urlaub.txt"), b"").unwrap();
         tagessicherung(&d, "2026-12-01", false).unwrap();
         let n: Vec<_> = fs::read_dir(&o).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
-        assert!(n.contains(&"Kasack Sicherung wichtig.kasack".into()) && n.contains(&"Urlaub.txt".into()) && n.contains(&"Kasack Sicherung 2026-08-01.kasack".into()) && n.contains(&"Kasack Sicherung 2026-12-01.kasack".into()));
+        assert!(n.contains(&"Kasack Sicherung wichtig.kasack".into()) && n.contains(&"Urlaub.txt".into()) && n.contains(&format!("Kasack {i} Sicherung 2026-08-01.kasack")) && n.contains(&format!("Kasack {i} Sicherung 2026-12-01.kasack")));
         assert_eq!(n.len(), 30 + 3 + 2);
     }
     #[test] fn neuere_fassung_bleibt_unberuehrt() {
@@ -447,6 +556,95 @@ mod pruefungen {
         drop(Datei::anlegen(&p, "x", &s(&[("m", "1")])).unwrap());
         Connection::open(&p).unwrap().pragma_update(None, "user_version", 99).unwrap();
         assert_eq!(Datei::oeffnen(&p, "x", false).err(), Some(Fehler::Neuer));
+    }
+    #[test] fn neue_datei_verdraengt_keine_alten_sicherungen() {
+        let (_t, p) = ort();
+        let (d, _) = Datei::anlegen(&p, "x", &s(&[("m", "alt und wertvoll")])).unwrap();
+        tagessicherung(&d, "2026-12-14", true).unwrap();
+        drop(d);
+        let alt = fs::read_dir(p.with_file_name("Sicherungen")).unwrap().next().unwrap().unwrap().path();
+        fs::remove_file(&p).unwrap();
+        let (n, _) = Datei::anlegen(&p, "x", &s(&[("m", "leer")])).unwrap();
+        tagessicherung(&n, "2026-12-14", true).unwrap();
+        assert_eq!(n.sichern(&alt, "x").err(), Some(Fehler::GibtEs), "fremde Sicherung bleibt");
+        drop(n);
+        assert_eq!(Datei::oeffnen(&alt, "x", false).unwrap().1, s(&[("m", "alt und wertvoll")]));
+        // Zurückgeholt an den alten Ort: auch dann bleibt die neuere Sicherung stehen
+        fs::remove_file(&p).unwrap();
+        zurueckholen(&alt, &p).unwrap();
+        let (z, _) = Datei::oeffnen(&p, "x", false).unwrap();
+        tagessicherung(&z, "2026-12-14", true).unwrap();
+        assert_eq!(fs::read_dir(p.with_file_name("Sicherungen")).unwrap().count(), 3);
+    }
+    #[test] fn sicherung_ersetzt_keine_arbeitsdatei() {
+        let (t, p) = ort();
+        let (d, _) = Datei::anlegen(&p, "x", &s(&[("m", "1")])).unwrap();
+        let z = t.path().join("Andere.kasack");
+        drop(Datei::anlegen(&z, "y", &s(&[("m", "andere")])).unwrap());
+        assert_eq!(d.sichern(&z, "x").err(), Some(Fehler::GibtEs));
+        assert_eq!(Datei::oeffnen(&z, "y", false).unwrap().1, s(&[("m", "andere")]));
+        assert!(selber_datentraeger(&z, &p));
+    }
+    #[cfg(unix)] #[test] fn ausgetauschte_datei_faellt_auf() {
+        let (t, p) = ort();
+        let (mut d, _) = Datei::anlegen(&p, "x", &s(&[("m", "1"), ("a:1", "Bild")])).unwrap();
+        let alt = t.path().join("alt"); fs::copy(&p, &alt).unwrap();
+        d.speichern(&s(&[("m", "2")]), &[]).unwrap();
+        // gleicher Inhalt, neu hingelegt (Abgleichdienst): es geht in der neuen Datei weiter
+        let neu = t.path().join("neu"); fs::copy(&p, &neu).unwrap(); fs::rename(&neu, &p).unwrap();
+        d.speichern(&s(&[("m", "3")]), &[]).unwrap();
+        assert_eq!(d.lesen("a:1").unwrap(), "Bild");
+        // ältere Fassung hingelegt: nie „gespeichert“ melden, nichts hineinschreiben
+        let vor = fs::read(&alt).unwrap(); fs::rename(&alt, &p).unwrap();
+        assert_eq!(d.speichern(&s(&[("m", "4")]), &[]), Err(Fehler::Ersetzt));
+        assert_eq!(d.speichern(&s(&[("m", "4")]), &[]), Err(Fehler::Ersetzt));
+        assert_eq!(fs::read(&p).unwrap(), vor);
+        let z = t.path().join("Gerettet.kasack");
+        assert!(d.umziehen(&z, s(&[("m", "4")]), &["a:1".into()]).unwrap().is_empty());
+        drop(d);
+        assert_eq!(Datei::oeffnen(&z, "x", false).unwrap().1, s(&[("m", "4")]));
+    }
+    #[cfg(unix)] #[test] fn schreibschutz() {
+        use std::os::unix::fs::PermissionsExt;
+        let (t, p) = ort();
+        let (d, _) = Datei::anlegen(&p, "x", &s(&[("m", "1")])).unwrap();
+        let z = t.path().join("Stick"); let f = z.join("S.kasack");
+        d.sichern(&f, "2026-12-14").unwrap(); drop(d);
+        let w = z.join("W.kasack"); fs::copy(&p, &w).unwrap();
+        for x in [&f, &w] { fs::set_permissions(x, fs::Permissions::from_mode(0o444)).unwrap(); }
+        fs::set_permissions(&z, fs::Permissions::from_mode(0o555)).unwrap();
+        assert_eq!(Datei::oeffnen(&f, "x", false).err(), Some(Fehler::Schreibschutz));
+        assert_eq!(nur_ansehen(&f, "x", false), Ok("2026-12-14".into()));
+        assert_eq!(nur_ansehen(&f, "y", false), Err(Fehler::Passwort));
+        assert_eq!(nur_ansehen(&w, "x", false), Err(Fehler::NurLesen));
+        zurueckholen(&f, &t.path().join("Neu.kasack")).unwrap();
+        assert!(Datei::oeffnen(&t.path().join("Neu.kasack"), "x", false).is_ok());
+        fs::set_permissions(&z, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    /// Echter kleiner Datenträger (FAT, wie ein USB-Stick): herausreißen, wieder anstecken, voll laufen lassen.
+    #[cfg(target_os = "macos")] #[test] fn stick_abziehen_und_voll() {
+        use std::process::Command;
+        let t = tempfile::tempdir().unwrap();
+        let (bild, o) = (t.path().join("stick.dmg"), t.path().join("stick"));
+        let h = |a: &[&str]| { let r = Command::new("hdiutil").args(a).output().unwrap(); assert!(r.status.success(), "{a:?} {}", String::from_utf8_lossy(&r.stderr)); };
+        let (b, m) = (bild.to_str().unwrap(), o.to_str().unwrap());
+        h(&["create", "-size", "8m", "-fs", "MS-DOS", "-volname", "STICK", "-quiet", b]);
+        let an = || h(&["attach", b, "-mountpoint", m, "-nobrowse", "-quiet"]);
+        let ab = || h(&["detach", m, "-force", "-quiet"]);
+        an();
+        let p = o.join("Kasack.kasack");
+        let (mut d, _) = Datei::anlegen(&p, "x", &s(&[("m", "1"), ("a:1", "Befund")])).unwrap();
+        d.speichern(&s(&[("m", "2")]), &[]).unwrap();
+        ab();
+        assert!(d.speichern(&s(&[("m", "3")]), &[]).is_err(), "Stick weg: nie gespeichert melden");
+        an();
+        d.speichern(&s(&[("m", "3")]), &[]).expect("nach dem Anstecken geht es weiter");
+        assert_eq!(d.lesen("a:1").unwrap(), "Befund");
+        assert_eq!(d.speichern(&s(&[("m", "4"), ("a:2", &"z".repeat(12_000_000))]), &[]), Err(Fehler::Platz));
+        d.speichern(&s(&[("m", "5")]), &[]).unwrap();
+        drop(d);
+        assert_eq!(Datei::oeffnen(&p, "x", false).unwrap().1, s(&[("m", "5")]));
+        ab();
     }
     /// Das Programm wird mitten im Schreiben hart beendet, viele Male. Danach muss die Datei immer vollständig lesbar sein
     /// und mindestens den letzten gemeldeten Stand enthalten.
